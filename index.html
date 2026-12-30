@@ -18,6 +18,7 @@ main { display: flex; gap: 16px; align-items: flex-start; }
 h2 { margin: 0; font-size: 18px; color: #333; }
 .clear-btn { font-size: 16px; padding: 10px 18px; border: none; border-radius: 8px; cursor: pointer; background: #fdecea; color: #c0392b; }
 .clear-btn:hover { background: #fadbd8; }
+.clipboard-paste-btn { display: none; }
 #article { min-height: 300px; max-height: 62vh; overflow-y: auto; border: 2px dashed #9db38c; border-radius: 8px; padding: 12px; background: #EBF0E8; font-size: 18px; line-height: 1.9; white-space: pre-wrap; word-break: break-word; outline: none; user-select: none; -webkit-user-select: none; }
 #article:focus { border-color: #324824; }
 #article:empty::before { content: attr(data-placeholder); color: #7e8b74; }
@@ -227,6 +228,9 @@ h2 { margin: 0; font-size: 18px; color: #333; }
     .panel-actions { flex-wrap: wrap; gap: 8px; }
     .clear-btn, .inspire-btn { font-size: 15px; padding: 10px 14px; }
     #article { min-height: 32vh; max-height: 44vh; font-size: 17px; padding: 10px; }
+    .clipboard-paste-btn { display: block; width: 100%; margin: 0 0 10px; padding: 12px 14px; border: none; border-radius: 10px; background: #324824; color: #EBF0E8; font-size: 16px; font-weight: bold; cursor: pointer; }
+    .clipboard-paste-btn:active { background: #263a1b; }
+    #article.paste-fallback { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
     #wordList { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; max-height: 40vh; }
     #wordList li { padding: 6px; gap: 6px; border: 1px solid #d9e2d0; border-radius: 8px; min-width: 0; }
     .word-tag { font-size: 16px; padding: 6px 8px; min-width: 0; overflow-wrap: anywhere; }
@@ -354,7 +358,8 @@ h2 { margin: 0; font-size: 18px; color: #333; }
           <button id="btnClearArticle" class="clear-btn">一键清空文字</button>
         </div>
       </div>
-      <div id="article" contenteditable="true" spellcheck="false" data-placeholder="把文章粘贴到这里（复制后直接 Ctrl+V 粘贴）"></div>
+      <button id="btnClipboardPaste" class="clipboard-paste-btn" type="button">📋 从剪贴板粘贴</button>
+      <div id="article" contenteditable="true" spellcheck="false" readonly inputmode="none" data-placeholder="把文章粘贴到这里（复制后直接 Ctrl+V 粘贴）"></div>
       <p class="tip">提示：点击字块选中（再点一次取消），或按住划过多个字块连选（鼠标和手指都可以）。选中的字块会变黄，连起来就是一个词；收集过的字块会变成绿色。</p>
     </section>
     <section class="word-panel">
@@ -2015,6 +2020,7 @@ const INSPIRE_ESSAYS = [
   });
 
   const article = document.getElementById('article');
+  const btnClipboardPaste = document.getElementById('btnClipboardPaste');
   const btnClearArticle = document.getElementById('btnClearArticle');
   const btnClearBank = document.getElementById('btnClearBank');
   const wordListEl = document.getElementById('wordList');
@@ -2063,6 +2069,164 @@ const INSPIRE_ESSAYS = [
       }
     }
     article.appendChild(frag);
+  }
+
+  function appendPlainText(node, out) {
+    if (node.nodeType === 3) {
+      out.push(String(node.nodeValue || '').replace(/\u00A0/g, ' '));
+      return;
+    }
+    if (node.nodeType !== 1 && node.nodeType !== 11) return;
+    if (node.nodeType === 1 && node.tagName === 'BR') {
+      out.push('\n');
+      return;
+    }
+    const isBlock = node.nodeType === 1 && /^(DIV|P|LI)$/.test(node.tagName);
+    if (isBlock && out.length) {
+      const last = out[out.length - 1];
+      if (last && !last.endsWith('\n')) out.push('\n');
+    }
+    const hasChild = node.childNodes.length > 0;
+    for (let i = 0; i < node.childNodes.length; i++) appendPlainText(node.childNodes[i], out);
+    if (isBlock && !hasChild) out.push('\n');
+  }
+
+  function getArticlePlainText() {
+    const out = [];
+    for (let i = 0; i < article.childNodes.length; i++) appendPlainText(article.childNodes[i], out);
+    return out.join('');
+  }
+
+  // 桌面端手动输入时，记住光标在纯文本里的位置，重排成单字块后再放回去
+  function getCaretTextOffset() {
+    const sel = window.getSelection && window.getSelection();
+    if (!sel || !sel.rangeCount) return null;
+    const range = sel.getRangeAt(0);
+    if (!article.contains(range.endContainer)) return null;
+    try {
+      const pre = document.createRange();
+      pre.selectNodeContents(article);
+      pre.setEnd(range.endContainer, range.endOffset);
+      const out = [];
+      const frag = pre.cloneContents();
+      for (let i = 0; i < frag.childNodes.length; i++) appendPlainText(frag.childNodes[i], out);
+      return out.join('').length;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function setCaretTextOffset(offset) {
+    if (offset == null) return;
+    const sel = window.getSelection && window.getSelection();
+    if (!sel) return;
+    const range = document.createRange();
+    let remaining = Math.max(0, offset);
+    let placed = false;
+    const walk = (node) => {
+      for (let i = 0; i < node.childNodes.length && !placed; i++) {
+        const child = node.childNodes[i];
+        if (child.nodeType === 3) {
+          const len = child.nodeValue.length;
+          if (remaining <= len) {
+            range.setStart(child, remaining);
+            range.collapse(true);
+            placed = true;
+            return;
+          }
+          remaining -= len;
+        } else if (child.nodeType === 1) {
+          if (child.tagName === 'BR') {
+            if (remaining === 0) {
+              range.setStartBefore(child);
+              range.collapse(true);
+              placed = true;
+              return;
+            }
+            remaining -= 1;
+          } else {
+            walk(child);
+          }
+        }
+      }
+    };
+    walk(article);
+    if (!placed) {
+      range.selectNodeContents(article);
+      range.collapse(false);
+    }
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  // 所有文本入口（剪贴板按钮、长按粘贴、桌面粘贴/手动输入、内置素材/试卷）统一走这里
+  function applyArticleText(rawText, hintMsg, opts) {
+    const normalized = cleanFormulaText(rawText == null ? '' : String(rawText));
+    const winX = window.scrollX, winY = window.scrollY;
+    const artTop = article.scrollTop;
+    renderText(normalized);
+    if (article.scrollTop !== artTop) article.scrollTop = artTop;
+    if (window.scrollX !== winX || window.scrollY !== winY) window.scrollTo(winX, winY);
+    clearSelection();
+    updateActionBar();
+    if (opts && opts.caretOffset != null && !isMobileViewport()) {
+      try { article.focus({ preventScroll: true }); } catch (err) { try { article.focus(); } catch (e2) {} }
+      setCaretTextOffset(opts.caretOffset);
+    }
+    if (hintMsg) showHint(hintMsg);
+  }
+
+  let mobilePasteFallback = false;
+  let mobilePreFocusScroll = null;
+
+  function setMobileArticleReadonly() {
+    mobilePasteFallback = false;
+    article.setAttribute('readonly', '');
+    article.setAttribute('inputmode', 'none');
+    article.contentEditable = 'false';
+    article.classList.remove('paste-fallback');
+  }
+
+  function applyArticleInputMode() {
+    if (isMobileViewport()) {
+      if (!mobilePasteFallback) setMobileArticleReadonly();
+    } else {
+      mobilePasteFallback = false;
+      mobilePreFocusScroll = null;
+      article.removeAttribute('readonly');
+      article.removeAttribute('inputmode');
+      article.contentEditable = 'true';
+      article.classList.remove('paste-fallback');
+    }
+  }
+
+  function enableMobilePasteFallback() {
+    mobilePasteFallback = true;
+    article.removeAttribute('readonly');
+    article.setAttribute('inputmode', 'none');
+    article.contentEditable = 'true';
+    article.classList.add('paste-fallback');
+  }
+
+  function restoreMobileScroll() {
+    if (!mobilePreFocusScroll) return;
+    const pos = mobilePreFocusScroll;
+    mobilePreFocusScroll = null;
+    const restore = () => {
+      if (Math.abs(window.scrollX - pos.x) > 0.5 || Math.abs(window.scrollY - pos.y) > 0.5) {
+        window.scrollTo(pos.x, pos.y);
+      }
+      if (Math.abs(article.scrollTop - pos.articleTop) > 0.5) article.scrollTop = pos.articleTop;
+    };
+    restore();
+    setTimeout(restore, 60);
+  }
+
+  function finishMobilePasteFallback() {
+    const wasFallback = mobilePasteFallback;
+    setMobileArticleReadonly();
+    try { article.blur(); } catch (err) {}
+    if (wasFallback) restoreMobileScroll();
   }
 
   function clearSelection() {
@@ -2115,6 +2279,7 @@ const INSPIRE_ESSAYS = [
   }
 
   article.addEventListener('mousedown', (e) => {
+    if (isMobileViewport() && mobilePasteFallback) return;
     const el = e.target.closest && e.target.closest('.char-block');
     if (el) {
       mouseDown = true;
@@ -2123,7 +2288,7 @@ const INSPIRE_ESSAYS = [
       downX = e.clientX;
       downY = e.clientY;
       e.preventDefault();
-      try { article.focus(); } catch (err) {}
+      if (!isMobileViewport()) { try { article.focus(); } catch (err) {} }
     } else {
       clearSelection();
       updateActionBar();
@@ -2278,10 +2443,7 @@ const INSPIRE_ESSAYS = [
   btnDelete.addEventListener('click', deleteSelected);
 
   btnClearArticle.addEventListener('click', () => {
-    article.innerHTML = '';
-    clearSelection();
-    updateActionBar();
-    showHint('文字已清空');
+    applyArticleText('', '文字已清空');
   });
 
   btnClearBank.addEventListener('click', () => {
@@ -2299,19 +2461,92 @@ const INSPIRE_ESSAYS = [
     e.preventDefault();
     const text = (e.clipboardData || window.clipboardData).getData('text/plain');
     if (!text) return;
-    const normalized = cleanFormulaText(text);   // 粘贴的公式代码也顺手转成普通文本
-    renderText(normalized);
-    clearSelection();
-    updateActionBar();
-    showHint('文章已粘贴，点击字块选中，组成词语');
+    const mobile = isMobileViewport();
+    applyArticleText(text, '文章已粘贴，点击字块选中，组成词语');
+    if (mobile) finishMobilePasteFallback();
+  });
+
+  let composingArticle = false;
+  function handleDesktopArticleInput() {
+    if (isMobileViewport()) return;
+    const text = getArticlePlainText();
+    const caret = getCaretTextOffset();
+    applyArticleText(text, '', { caretOffset: caret });
+  }
+
+  article.addEventListener('compositionstart', () => { composingArticle = true; });
+  article.addEventListener('compositionend', () => {
+    composingArticle = false;
+    setTimeout(() => { if (!isMobileViewport()) handleDesktopArticleInput(); }, 0);
+  });
+  article.addEventListener('input', (e) => {
+    if (isMobileViewport()) {
+      if (mobilePasteFallback) {
+        const text = getArticlePlainText();
+        if (text) {
+          applyArticleText(text, '文章已粘贴，点击字块选中，组成词语');
+          finishMobilePasteFallback();
+        }
+      }
+      return;
+    }
+    if (composingArticle || e.isComposing) return;
+    handleDesktopArticleInput();
   });
 
   article.addEventListener('keydown', (e) => {
+    if (!isMobileViewport()) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Delete' || e.key.length === 1) {
       e.preventDefault();
     }
   });
+
+  article.addEventListener('focus', () => {
+    if (!isMobileViewport()) return;
+    if (!mobilePasteFallback) {
+      try { article.blur(); } catch (err) {}
+      return;
+    }
+    if (!mobilePreFocusScroll) {
+      mobilePreFocusScroll = { x: window.scrollX, y: window.scrollY, articleTop: article.scrollTop };
+    }
+  });
+
+  article.addEventListener('blur', () => {
+    if (!isMobileViewport()) return;
+    restoreMobileScroll();
+  });
+
+  document.addEventListener('pointerdown', (e) => {
+    if (!isMobileViewport() || !mobilePasteFallback) return;
+    if (e.target === article || (article.contains && article.contains(e.target))) return;
+    if (e.target === btnClipboardPaste) return;
+    setMobileArticleReadonly();
+  }, true);
+
+  btnClipboardPaste.addEventListener('click', async () => {
+    let text = '';
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+        throw new Error('clipboard unavailable');
+      }
+      text = await navigator.clipboard.readText();
+    } catch (err) {
+      if (isMobileViewport()) enableMobilePasteFallback();
+      showHint('无法自动读取剪贴板，请长按下方文字框选择粘贴');
+      return;
+    }
+    if (!text) {
+      showHint('剪贴板里没有文字');
+      return;
+    }
+    applyArticleText(text, '文章已粘贴，点击字块选中，组成词语');
+    if (isMobileViewport()) finishMobilePasteFallback();
+  });
+
+  window.addEventListener('resize', applyArticleInputMode);
+  applyArticleInputMode();
   // ===== 灵感面板 =====
   const inspireModal = document.getElementById('inspireModal');
   const btnInspire = document.getElementById('btnInspire');
@@ -2369,11 +2604,7 @@ const INSPIRE_ESSAYS = [
     const text = (it.text || '').replace(/^[ \t\n]+|[ \t\n]+$/g, '');
     if (!text) { showHint('「' + it.name + '」还没有内容'); return; }
     closeInspire();
-    renderText(text);
-    clearSelection();
-    updateActionBar();
-    article.scrollTop = 0;
-    showHint('已填入「' + it.name + '」，点击字块选中，组成词语');
+    applyArticleText(text, '已填入「' + it.name + '」，点击字块选中，组成词语');
   }
 
   function openInspire() {
