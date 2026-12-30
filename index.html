@@ -3046,7 +3046,9 @@ const INSPIRE_ESSAYS = [
       downX = e.clientX;
       downY = e.clientY;
       e.preventDefault();
-      if (!isMobileViewport()) { try { article.focus(); } catch (err) {} }
+      if (!isMobileViewport()) {
+        try { article.focus({ preventScroll: true }); } catch (err) { try { article.focus(); } catch (e2) {} }
+      }
     } else {
       clearSelection();
       updateActionBar();
@@ -3077,15 +3079,32 @@ const INSPIRE_ESSAYS = [
     updateActionBar();
   });
 
+  function preserveArticleScroll(run) {
+    const winX = window.scrollX, winY = window.scrollY;
+    const artTop = article.scrollTop;
+    const restore = () => {
+      if (Math.abs(article.scrollTop - artTop) > 0.5) article.scrollTop = artTop;
+      if (Math.round(window.scrollX) !== Math.round(winX) || Math.round(window.scrollY) !== Math.round(winY)) {
+        window.scrollTo(winX, winY);
+      }
+    };
+    run();
+    restore();
+    if (window.requestAnimationFrame) requestAnimationFrame(restore);
+    setTimeout(restore, 0);
+  }
+
   function collectSelected() {
     const selected = getSelectedBlocks();
     if (selected.length === 0) { showHint('请先选中一些字块'); return; }
     const word = selected.map(el => el.textContent).join('');
     if (!word) { showHint('没有可收集的内容'); return; }
-    addToBank(word);
-    selected.forEach(el => el.classList.add('collected'));
-    clearSelection();
-    updateActionBar();
+    preserveArticleScroll(() => {
+      addToBank(word);
+      selected.forEach(el => el.classList.add('collected'));
+      clearSelection();
+      updateActionBar();
+    });
   }
 
   function deleteSelected() {
@@ -3199,6 +3218,9 @@ const INSPIRE_ESSAYS = [
 
   btnCollect.addEventListener('click', collectSelected);
   btnDelete.addEventListener('click', deleteSelected);
+  actionBar.addEventListener('mousedown', (e) => {
+    if (!isMobileViewport()) e.preventDefault();   // 避免按钮抢焦点后浏览器把文章自动滚到光标处
+  });
 
   btnClearArticle.addEventListener('click', () => {
     applyArticleText('', '文字已清空');
